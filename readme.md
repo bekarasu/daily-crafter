@@ -161,4 +161,31 @@ ESOLocation addon.
 
 </details>
 
+## Contributing
+
+Help is very welcome, whether it is a bug report, a fix or a route for another city.
+
+1. Fork the repository and make a branch for your change.
+2. Run the tests, and add one if you change how the bot behaves.
+3. Open a pull request and say what it does and why. For something big, open an issue first so we can talk it over.
+
+For a bug, please add the `run.log` of the run and the screenshot from `logs/`. Both can show character names, so have
+a look before you post them.
+
+You keep the copyright on what you write. By opening a pull request you agree to share it under the license below.
+
+## License
+
+Daily Crafter is free software under the [GNU General Public License v3.0](LICENSE), with two additional terms
+in [NOTICE](NOTICE). In short:
+
+- **You can** use it, study it, change it and share it.
+- **If you share it**, changed or not, keep the license and the credit, mark what you changed, and make the source
+  code available under the same license.
+- **You cannot** pass it off as your own work or turn it into a closed source program that you distribute.
+
+This is only a summary; the two files are what counts.
+
+Copyright © 2023–2026 Burak Eren Karasu and contributors
+
 Happy crafting! 🧵
