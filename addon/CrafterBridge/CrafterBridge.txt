@@ -1,0 +1,10 @@
+## Title: Crafter Bridge
+## Description: Publishes player, reticle and daily writ state as a strip of black and white cells for daily-crafter.
+## Author: daily-crafter
+## APIVersion: 101050 101051
+## Version: 1.1
+## AddOnVersion: 2
+## SavedVariables: CrafterBridgeRoster
+## OptionalDependsOn: DolgubonsLazyWritCreator
+
+CrafterBridge.lua

@@ -1,7 +1,7 @@
 import threading
 import numpy as np
 import math
-
+from screeninfo import get_monitors
 
 class StoppableThread(threading.Thread):
     """Thread class with a stop() method. The thread itself has to check
@@ -67,7 +67,15 @@ def distance(p1, p2):
     return round(math.dist(p1, p2), 5)
 
 
-def setOrigin(p1, p2):
+def set_origin(p1, p2):
     p2 = [p1[0] - p2[0], p1[1] - p2[1]]
     p1 = [0, 0]
     return [p1, p2]
+
+
+def heading_to_angle(heading):
+    return round(57.14 * heading, 2)  # 57.14 comes from 360 degree equal 6.3
+
+def get_monitor_resolution():
+    monitor = get_monitors()[0]  # Birden fazla monitör varsa ilkini alır
+    return monitor.width, monitor.height

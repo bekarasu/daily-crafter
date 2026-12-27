@@ -1,3 +1,7 @@
 logs
 .vscode
 __pycache__
+exclude.txt
+state.json
+.build
+DailyCrafter.exe

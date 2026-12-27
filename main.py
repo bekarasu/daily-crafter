@@ -1,16 +1,14 @@
 import sys
-from crafter import Crafter
-from engine import Engine
+from bot.bot import Bot
 from pynput import keyboard
 
-crafter = Crafter(Engine())
-
+bot = Bot()
 
 def on_press(key):
     if key == keyboard.Key.f9:
-        crafter.start()
+        bot.start()
     if key == keyboard.Key.f8:
-        crafter.stop()
+        bot.stop()
     if key == keyboard.Key.f7:
         sys.exit()
 
