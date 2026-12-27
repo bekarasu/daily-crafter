@@ -6,7 +6,7 @@ from pathlib import Path
 
 from pilot import protocol
 from pilot.errors import InputBlocked, NavigationError
-from pilot.navigator import Navigator, project
+from pilot.navigator import Navigator, project, wrap
 from pilot.protocol import WRIT_CRAFT, WRIT_NONE, WRIT_READY
 from pilot.recorder import Recorder, simplify
 from pilot.route import Route
@@ -72,7 +72,7 @@ class NavigatorTest(unittest.TestCase):
                     self.assertAlmostEqual(nav.gain / gain, 1, 2)
                     begun = game.now()
                     nav.turn_to(game.bearing + math.pi * 0.95)
-                    self.assertLess(game.now() - begun, 0.6)
+                    self.assertLess(game.now() - begun, 1.2)
 
     def test_steering_survives_a_wrong_lag_estimate(self):
         for delay in (1, 2, 4):
@@ -82,10 +82,30 @@ class NavigatorTest(unittest.TestCase):
                     nav = Navigator(game)
                     nav.calibrate()
                     nav.lag = max(0.0, nav.lag + wrong_by / 60)
-                    begun = game.now()
-                    nav.turn_to(game.bearing + math.radians(170))
+                    begun, wanted, worst = game.now(), game.bearing + math.radians(170), [0.0]
+                    game.on_tick = lambda g, wanted=wanted, worst=worst: worst.append(
+                        max(worst[-1], wrap(g.bearing - wanted)))
+                    nav.turn_to(wanted)
                     game.sleep(0.2)
-                    self.assertLess(game.now() - begun, 1.2)
+                    self.assertLess(game.now() - begun, 1.6)
+                    self.assertLess(math.degrees(worst[-1]), 4, "swung past the goal")
+
+    def test_turns_are_smooth(self):
+        """Seen live: the camera snapped round at up to 1800 degrees per second."""
+        for angle in (15, 90, -170):
+            with self.subTest(angle=angle):
+                game = SimGame(1)
+                nav = Navigator(game)
+                nav.calibrate()
+                seen = [game.bearing] * 2
+                game.on_tick = lambda g, seen=seen: seen.append(g.bearing)
+                nav.turn_to(game.bearing + math.radians(angle))
+                game.sleep(0.1)
+                steps = [math.degrees(wrap(b - a)) for a, b in zip(seen, seen[1:])]
+                self.assertLess(max(map(abs, steps)) * 60, 260)
+                # From one frame to the next; a mouse count is 0.13 degrees here.
+                self.assertLess(max(abs(b - a) for a, b in zip(steps, steps[1:])), 0.6)
+                self.assertGreater(min(step * angle for step in steps), -0.2 * abs(angle), "turned back")
 
     def test_blocked_input_is_reported(self):
         game = SimGame(1)
@@ -109,6 +129,33 @@ class NavigatorTest(unittest.TestCase):
         nav.follow(path)
         self.assertLess(math.dist((game.x, game.z), path[-1]), 0.6)
         self.assertLess(worst, 0.9)
+
+    def test_never_stands_still_on_the_way(self):
+        """Seen live: the character stopped at every corner until the camera had turned."""
+        for seed in range(8):
+            for speed in (8.5, 13):
+                with self.subTest(seed=seed, speed=speed):
+                    game = SimGame(seed, run_speed=speed)
+                    nav = Navigator(game)
+                    nav.calibrate()
+                    spots = []
+                    game.on_tick = lambda g, spots=spots: spots.append((g.x, g.z))
+                    nav.follow([(0, -12), (8, -12), (8, -4), (14, -4), (4, -1)], face=0.0)
+                    self.assertLess(sum(a == b for a, b in zip(spots, spots[1:])), 5)
+
+    def test_sharp_corner_right_at_the_start(self):
+        """The character cut the corner, never came within reach of it and circled around its aim."""
+        for degrees in range(0, 360, 30):
+            for speed in (8.5, 10.6, 13):
+                with self.subTest(degrees=degrees, speed=speed):
+                    game = SimGame(1, delay=1, run_speed=speed)
+                    nav = Navigator(game)
+                    nav.calibrate()
+                    game.bearing = math.radians(degrees)
+                    game.sleep(0.1)
+                    begun = game.now()
+                    nav.follow([(-0.16, 0.74), (6.26, -0.3)])
+                    self.assertLess(game.now() - begun, 2.0)
 
     def test_starting_in_the_wrong_direction_does_not_leave_the_path(self):
         """Seen live: leaving a station at 12 m/s while still turning ended behind a wall."""

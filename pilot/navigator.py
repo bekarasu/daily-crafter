@@ -6,12 +6,20 @@ from pilot.errors import InputBlocked, NavigationError
 
 LOOK_AHEAD = 1.5        # m, how far along the path the camera aims
 SWITCH_RADIUS = 0.6     # m, a passed waypoint counts as reached
-# A buffed character runs at 10 to 13 m/s, so walking while still turning throws it off the path.
-STOP_ERROR = math.radians(30)
-GO_ERROR = math.radians(10)
+# A buffed character runs at 10 to 13 m/s, so running where the camera looks while it still turns throws
+# it off the path. These keys take it along the path meanwhile: one set for each eighth of a circle,
+# clockwise from straight ahead.
+EIGHTH = math.pi / 4
+WAYS = ("w", "wd", "d", "sd", "s", "sa", "a", "wa")
+WAY_SLACK = math.radians(2)     # beyond the border to the next set, against flicker
+FACE_DISTANCE = 4.0     # m before the end, where the camera starts to turn to what is there
 MAX_OFF_PATH = 1.5      # m, further away the path is planned again
-MAX_TURN = math.radians(45)     # per tick
-TURN_SHARE = 0.35       # of the error per tick; stays stable when the lag estimate is off by 2 frames
+# The camera swings like one moved by hand: it picks up speed, and slows down before it arrives.
+TURN_RATE = math.radians(240)   # per s, the fastest turn
+TURN_ACCEL = math.radians(1000)     # per s², both for speeding up and slowing down
+TURN_SETTLE = 12.0      # 1/s, rate per radian left at the end; stable when the lag is off by 2 frames
+CAMERA_REST = 0.05      # s without steering after which the next turn starts from rest
+FRAME = 1 / 60          # s
 # Camera pitch above its lower limit. Measured live: every stop is seen from 20 degrees upwards.
 LEVEL_PITCH = math.radians(70)
 SPRINT_DISTANCE = 5.0   # m of straight path ahead
@@ -47,6 +55,9 @@ class Navigator:
         self.lag = 0.05     # s from input to the frame that shows it
         self._tilted = 0    # mouse counts the camera pitch is away from LEVEL_PITCH
         self._sent = deque()
+        self._rate = 0.0        # rad/s, how fast the camera is being turned
+        self._part = 0.0        # of a mouse count, still to be sent
+        self._steered = -math.inf   # time of the frame last steered by
 
     # -- camera -------------------------------------------------------------
     def calibrate(self):
@@ -73,17 +84,33 @@ class Navigator:
         self.level()
 
     def _steer(self, state, wanted):
-        """Turn towards `wanted`; returns the error left after input still in flight."""
+        """Turn smoothly towards `wanted`; returns the error left after input still in flight."""
         while self._sent and self._sent[0][0] <= state.t - self.lag + 0.004:
             self._sent.popleft()
         predicted = state.bearing + sum(angle for _, angle in self._sent)
         error = wrap(wanted - predicted)
-        turn = max(-MAX_TURN, min(MAX_TURN, error * TURN_SHARE))
-        counts = round(turn / self.gain)
+        passed, self._steered = state.t - self._steered, state.t
+        if passed > CAMERA_REST:
+            self._rate, self._part, passed = 0.0, 0.0, FRAME
+        change = TURN_ACCEL * passed
+        self._rate += max(-change, min(change, self._turn_rate(error) - self._rate))
+        exact = self._rate * passed / self.gain + self._part
+        counts = round(exact)
+        self._part = exact - counts
         if counts:
             self.game.look(counts)
             self._sent.append((self.game.now(), counts * self.gain))
         return error
+
+    @staticmethod
+    def _turn_rate(error):
+        """The fastest rate from which the camera can still stop smoothly within `error`."""
+        left, settling = abs(error), TURN_ACCEL / TURN_SETTLE ** 2
+        if left < settling:
+            rate = left * TURN_SETTLE
+        else:
+            rate = math.sqrt(2 * TURN_ACCEL * (left - settling / 2))
+        return math.copysign(min(TURN_RATE, rate), error)
 
     def turn_to(self, bearing, tolerance=math.radians(1.0), until=None):
         deadline = self.game.now() + 2.0
@@ -124,8 +151,8 @@ class Navigator:
         self._tilted = 0
 
     # -- movement -----------------------------------------------------------
-    def follow(self, points, tolerance=0.35, until=None, replan=None):
-        """Walk a polyline without stopping at its corners.
+    def follow(self, points, tolerance=0.35, until=None, replan=None, face=None):
+        """Walk a polyline without stopping at its corners, and arrive looking in the direction `face`.
 
         `replan(position)` gives a new polyline after the character was pushed off this one.
         Returns the state in which `until` became true, or None on arrival.
@@ -134,7 +161,7 @@ class Navigator:
         state = game.state()
         path, lengths = self._start(state.pos, points)
         deadline = game.now() + 10 + sum(lengths) / 4
-        leg, recoveries, trail, walking = 0, 0, deque(), False
+        leg, recoveries, trail, way = 0, 0, deque(), None
         try:
             while True:
                 state = game.state()
@@ -150,9 +177,7 @@ class Navigator:
                 here = state.pos
                 speed = self._speed(trail)
                 reach = SWITCH_RADIUS + speed * self.lag
-                while leg < len(lengths) - 1 and (
-                        math.dist(here, path[leg + 1]) < reach
-                        or project(here, path[leg], path[leg + 1])[1] >= 1.0):
+                while leg < len(lengths) - 1 and self._passed(here, path, leg, reach):
                     leg += 1
                 on_path, _ = project(here, path[leg], path[leg + 1])
                 to_corner = math.dist(on_path, path[leg + 1])
@@ -163,15 +188,12 @@ class Navigator:
                 if leg == len(lengths) - 1 and math.dist(here, path[-1]) < tolerance + speed * self.lag:
                     return None
 
-                error = self._steer(state, bearing_to(here, self._aim(path, leg, on_path, to_corner)))
-                walking = abs(error) < (STOP_ERROR if walking else GO_ERROR)
-                if not walking:
-                    game.release("shift")
-                    game.release("w")
-                    trail.clear()
-                    continue
-                game.hold("w")
-                if to_corner > SPRINT_DISTANCE and state.stamina > SPRINT_MIN_STAMINA:
+                ahead = look = bearing_to(here, self._aim(path, leg, on_path, to_corner))
+                if face is not None and to_corner + sum(lengths[leg + 1:]) < FACE_DISTANCE:
+                    look = face
+                error = self._steer(state, look)
+                way = self._walk(wrap(ahead - look + error), way)
+                if way == 0 and to_corner > SPRINT_DISTANCE and state.stamina > SPRINT_MIN_STAMINA:
                     game.hold("shift")
                 else:
                     game.release("shift")
@@ -187,14 +209,24 @@ class Navigator:
                     self.log(f"stuck at {here[0]:.1f}, {here[1]:.1f}; recovery {recoveries}")
                     self._recover(recoveries)
                     trail.clear()
-                    walking = False
+                    way = None
                     if replan:
                         here = game.state().pos
                         path, lengths = self._start(here, replan(here))
                         leg = 0
         finally:
-            game.release("shift")
-            game.release("w")
+            game.release_all()
+
+    def _walk(self, offset, way):
+        """Hold the keys that lead `offset` to the right of where the camera looks; returns their set."""
+        if way is None or abs(wrap(offset - way * EIGHTH)) > EIGHTH / 2 + WAY_SLACK:
+            way = round(offset / EIGHTH) % len(WAYS)
+        for key in "wasd":
+            if key in WAYS[way]:
+                self.game.hold(key)
+            else:
+                self.game.release(key)
+        return way
 
     @staticmethod
     def _start(here, points):
@@ -207,6 +239,17 @@ class Navigator:
             return 0.0
         (t0, a), (t1, b) = trail[-6], trail[-1]
         return math.dist(a, b) / (t1 - t0) if t1 > t0 else 0.0
+
+    @staticmethod
+    def _passed(here, path, leg, reach):
+        """Whether the corner at the end of this leg is done with."""
+        corner = path[leg + 1]
+        on_leg, part = project(here, path[leg], corner)
+        if part >= 1.0 or math.dist(here, corner) < reach:
+            return True
+        # The aim cuts corners, so a sharp one may never come within reach.
+        on_next, _ = project(here, corner, path[leg + 2])
+        return math.dist(on_leg, corner) < LOOK_AHEAD and math.dist(here, on_next) < math.dist(here, on_leg)
 
     @staticmethod
     def _aim(path, leg, on_path, to_corner):
@@ -227,8 +270,7 @@ class Navigator:
             game.tap("space")
             game.sleep(0.5)
             return
-        game.release("shift")
-        game.release("w")
+        game.release_all()
         self.push("s", 0.8)
         # Alternate sides; each step also makes up for the one before it.
         self.push("d" if attempt % 2 == 0 else "a", 0.9 * (attempt - 1))

@@ -130,7 +130,8 @@ class SimGame:
         side = ("d" in self.held) - ("a" in self.held)
         if not forward and not side:
             return
-        speed = self.run_speed * (1.15 if "shift" in self.held and forward > 0 else 1.0)
+        # As measured live: sideways as fast as forwards, backwards half as fast.
+        speed = self.run_speed * (0.5 if forward < 0 else 1.15 if "shift" in self.held and forward else 1.0)
         heading = self.bearing + math.atan2(side, forward)
         x = self.x + math.sin(heading) * speed * TICK
         z = self.z - math.cos(heading) * speed * TICK

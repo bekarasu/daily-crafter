@@ -151,21 +151,27 @@ class Runner:
 
     # -- building blocks ----------------------------------------------------
     def reach(self, stop):
-        """Walk to the stop and put it under the reticle; stops early once it is."""
+        """Walk to the stop and put it under the reticle."""
+        seen = None
+
         def path(here):
             return self.route.path(here, stop.pos)[0]
 
-        def walk(until=None):
-            return self.nav.follow(path(self.game.state().pos), until=until, replan=path)
+        def look_out(state):
+            # No reason to stop: the camera is still turning and would swing past it.
+            nonlocal seen
+            if not seen and stop.accepts(state):
+                seen = state
 
         self.game.doing = f"walk to {self.label(stop)}"
         self.nav.tilt_back()
-        seen = walk(stop.accepts)
+        self.nav.follow(path(self.game.state().pos), until=look_out, replan=path, face=stop.bearing)
         if seen:
-            # First seen at the very edge of the reticle, with camera moves still arriving.
+            if self.sweep(stop.bearing, QUICK_SWEEP, stop.accepts):
+                return
+            self.nav.follow([seen.pos])
             if self.sweep(seen.bearing, QUICK_SWEEP, stop.accepts):
                 return
-            walk()
         if self.aim_at(stop):
             return
         if seen:
